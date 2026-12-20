@@ -1,0 +1,42 @@
+name: Compile Dayflow isolated pilot
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out exact upstream source
+        run: |
+          git clone --filter=blob:none --no-checkout https://github.com/JerryZLiu/Dayflow.git upstream
+          git -C upstream checkout --detach 343fe6b824b5f810d484c3c7f95c9285a1189d1b
+          test "$(git -C upstream rev-parse HEAD)" = "343fe6b824b5f810d484c3c7f95c9285a1189d1b"
+      - name: Apply isolated capture restrictions
+        run: |
+          git -C upstream apply --check "$GITHUB_WORKSPACE/patches/dayflow-v2.9.11-failclosed.patch"
+          git -C upstream apply "$GITHUB_WORKSPACE/patches/dayflow-v2.9.11-failclosed.patch"
+          git -C upstream apply --check "$GITHUB_WORKSPACE/patches/secondary-capture-deny.patch"
+          git -C upstream apply "$GITHUB_WORKSPACE/patches/secondary-capture-deny.patch"
+          swift patches/policy-tests.swift
+      - name: Build arm64 without distribution credentials
+        run: |
+          set -o pipefail
+          xcodebuild -version
+          xcodebuild -project upstream/Dayflow/Dayflow.xcodeproj -scheme Dayflow -configuration Release -destination 'generic/platform=macOS' -derivedDataPath "$RUNNER_TEMP/DayflowBuild" ARCHS=arm64 CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO build | tee build.log
+          APP="$RUNNER_TEMP/DayflowBuild/Build/Products/Release/Dayflow.app"
+          test -d "$APP"
+          test -f "$APP/Contents/MacOS/Dayflow"
+          file "$APP/Contents/MacOS/Dayflow"
+          ditto -c -k --keepParent "$APP" Dayflow-arm64-unsigned.zip
+          shasum -a 256 Dayflow-arm64-unsigned.zip > Dayflow-arm64-unsigned.zip.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dayflow-pilot-build
+          path: |
+            Dayflow-arm64-unsigned.zip
+            Dayflow-arm64-unsigned.zip.sha256
+            build.log
+          retention-days: 1
