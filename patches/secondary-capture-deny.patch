@@ -1,0 +1,133 @@
+--- a/Dayflow/Dayflow/Core/Flow/FlowDebugRecorder.swift
++++ b/Dayflow/Dayflow/Core/Flow/FlowDebugRecorder.swift
+@@ -45,41 +45,8 @@
+     private var starting = false
+ 
+     private func start() async {
+-      guard stream == nil else { return }
+-      starting = true
+-      defer { starting = false }
+-      do {
+-        let content = try await SCShareableContent.excludingDesktopWindows(
+-          false, onScreenWindowsOnly: false)
+-        let pid = ProcessInfo.processInfo.processIdentifier
+-        guard
+-          let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() })
+-            ?? content.displays.first,
+-          let app = content.applications.first(where: { $0.processID == pid })
+-        else { return }
+-
+-        let filter = SCContentFilter(display: display, including: [app], exceptingWindows: [])
+-        let config = SCStreamConfiguration()
+-        config.width = display.width
+-        config.height = display.height
+-        config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
+-        config.showsCursor = true
+-
+-        try? FileManager.default.removeItem(at: Self.outputURL)
+-        let recordingConfig = SCRecordingOutputConfiguration()
+-        recordingConfig.outputURL = Self.outputURL
+-        recordingConfig.outputFileType = .mov
+-        recordingConfig.videoCodecType = .h264
+-
+-        let stream = SCStream(filter: filter, configuration: config, delegate: self)
+-        try stream.addRecordingOutput(
+-          SCRecordingOutput(configuration: recordingConfig, delegate: self))
+-        try await stream.startCapture()
+-        self.stream = stream
+-        NSLog("FlowDebugRecorder: recording to %@", Self.outputURL.path)
+-      } catch {
+-        NSLog("FlowDebugRecorder: could not start: %@", String(describing: error))
+-      }
++      // Isolated pilot: debug video capture is not authorized.
++      return
+     }
+ 
+     private func stop() async {
+--- a/Dayflow/Dayflow/Core/Flow/FlowDistractionAgent.swift
++++ b/Dayflow/Dayflow/Core/Flow/FlowDistractionAgent.swift
+@@ -1443,54 +1443,7 @@
+   private nonisolated static func captureScreenshotJPEG(
+     to url: URL, height: Int, quality: Double, display cachedDisplay: SCDisplay?
+   ) async throws -> SCDisplay {
+-    // Watch the screen the user is on, the way the recorder picks its display:
+-    // the one under the mouse. The cached display is reused until the mouse
+-    // moves to another screen, so a single-display Mac still costs one
+-    // ScreenCaptureKit request per check.
+-    let wantedID = ActiveDisplayTracker.displayIDUnderMouse()
+-    let display: SCDisplay
+-    if let cachedDisplay, wantedID == nil || cachedDisplay.displayID == wantedID {
+-      display = cachedDisplay
+-    } else {
+-      ScreenCaptureMonitor.shared.recordRequest(.shareableContent, source: .flow)
+-      let content = try await SCShareableContent.excludingDesktopWindows(
+-        false, onScreenWindowsOnly: true)
+-      let mainID = CGMainDisplayID()
+-      guard
+-        let picked = content.displays.first(where: { $0.displayID == wantedID })
+-          ?? content.displays.first(where: { $0.displayID == mainID })
+-          ?? content.displays.first
+-      else {
+-        throw NSError(
+-          domain: "FlowAgent", code: -1,
+-          userInfo: [NSLocalizedDescriptionKey: "No display available for capture"])
+-      }
+-      display = picked
+-    }
+-
+-    let configuration = SCStreamConfiguration()
+-    let aspectRatio = Double(display.width) / Double(max(1, display.height))
+-    configuration.height = height
+-    configuration.width = Int(Double(height) * aspectRatio)
+-    configuration.scalesToFit = true
+-    configuration.showsCursor = true
+-
+-    ScreenCaptureMonitor.shared.recordRequest(.screenshot, source: .flow)
+-    let image = try await SCScreenshotManager.captureImage(
+-      contentFilter: SCContentFilter(display: display, excludingWindows: []),
+-      configuration: configuration
+-    )
+-
+-    let bitmap = NSBitmapImageRep(cgImage: image)
+-    guard
+-      let jpegData = bitmap.representation(using: .jpeg, properties: [.compressionFactor: quality])
+-    else {
+-      throw NSError(
+-        domain: "FlowAgent", code: -2,
+-        userInfo: [NSLocalizedDescriptionKey: "JPEG conversion failed"])
+-    }
+-    try jpegData.write(to: url)
+-    return display
++    throw NSError(domain: "IsolatedPilot", code: -1, userInfo: [NSLocalizedDescriptionKey: "Flow screen capture is disabled during fictional-only pilot"])
+   }
+ 
+   // MARK: - Cleanup
+--- a/Dayflow/Dayflow/Views/UI/DailyBrief/Docket/DocketHandoffTransition.swift
++++ b/Dayflow/Dayflow/Views/UI/DailyBrief/Docket/DocketHandoffTransition.swift
+@@ -939,24 +939,8 @@
+   /// Pictures of windows, without their shadows, at the screen's full resolution.
+   /// Windows that can't be captured are left out.
+   private static func capture(_ ids: [CGWindowID]) async -> [CGWindowID: CGImage] {
+-    guard
+-      let content = try? await SCShareableContent.excludingDesktopWindows(
+-        false, onScreenWindowsOnly: true)
+-    else { return [:] }
+-    let scale = panel?.screen?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+-    var pictures: [CGWindowID: CGImage] = [:]
+-    for id in ids {
+-      guard let window = content.windows.first(where: { $0.windowID == id }) else { continue }
+-      let configuration = SCStreamConfiguration()
+-      configuration.width = Int(window.frame.width * scale)
+-      configuration.height = Int(window.frame.height * scale)
+-      configuration.showsCursor = false
+-      configuration.ignoreShadowsSingleWindow = true
+-      pictures[id] = try? await SCScreenshotManager.captureImage(
+-        contentFilter: SCContentFilter(desktopIndependentWindow: window),
+-        configuration: configuration)
+-    }
+-    return pictures
++    // Isolated pilot: handoff transition window capture is not authorized.
++    return [:]
+   }
+ 
+   // MARK: Accessibility

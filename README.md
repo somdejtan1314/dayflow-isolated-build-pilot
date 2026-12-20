@@ -1,0 +1,2 @@
+# Dayflow isolated compilation
+Build-only workflow, pinned to upstream v2.9.11 commit 343fe6b824b5f810d484c3c7f95c9285a1189d1b. Manually dispatch only after confirming zero-cost GitHub Actions usage. The two patches restrict screenshot collection to a dedicated fictional fixture and deny alternate screenshot paths. No screenshots, financial records, tokens, staff access, or server credentials belong in this repository. The artifact is unsigned; compilation is not proof of macOS permissions, live capture, privacy, or production suitability.

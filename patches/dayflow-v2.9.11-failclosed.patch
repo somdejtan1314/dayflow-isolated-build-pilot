@@ -1,0 +1,165 @@
+--- a/Dayflow/Dayflow/Core/Recording/ScreenRecorder.swift
++++ b/Dayflow/Dayflow/Core/Recording/ScreenRecorder.swift
+@@ -80,6 +80,18 @@
+   case skipped  // Not capturing, permission gone, or a frame-store error
+   case missingDisplay
+   case captureKitFailed(Error)
++}
++
++// Isolated fictional-only pilot: no display fallback and no general-purpose browser.
++private enum IsolatedPilotCapturePolicy {
++  static let bundle = "org.example.workflow.fixture"
++  static let title = "Fictional Workflow Pilot"
++  static func permits(bundleID: String?, windowTitle: String?, frontmostPID: Int32?,
++                      ownerPID: Int32?, onScreen: Bool, matches: Int) -> Bool {
++    guard let frontmostPID, let ownerPID, frontmostPID > 0, ownerPID > 0 else { return false }
++    return bundleID == bundle && windowTitle == title && frontmostPID == ownerPID
++      && onScreen && matches == 1
++  }
+ }
+ 
+ // MARK: - ScreenRecorder
+@@ -330,7 +342,7 @@
+         self.setupFailingSince = nil
+         self.startCaptureTimer()
+         self.transition(to: .capturing, context: "capture started")
+-        AccessibilityRecorder.shared.start()
++        // Isolated pilot: never start the global accessibility event recorder.
+ 
+         // Take first screenshot immediately
+         self.captureTick()
+@@ -572,100 +584,49 @@
+       dbg("captureScreenshot skipped - state: \(state.description)")
+       return .skipped
+     }
+-    guard let display = cachedDisplay else {
+-      dbg("captureScreenshot skipped - no display")
+-      return .missingDisplay
+-    }
+     guard ScreenRecordingPermissionNotice.isGranted else {
+       handleMissingScreenRecordingPermission(reason: "captureScreenshot")
+       return .skipped
+     }
+-
+     let captureTime = Date()
+-    let idleSecondsAtCapture = InputIdleSnapshot.currentIdleSeconds()
+-
+     do {
+-      let captureSize = scaledCaptureSize(for: display)
+-      if let blockedApplication = await MainActor.run(body: {
+-        RecordingPrivacyPreferences.frontmostBlockedApplication()
+-      }) {
+-        guard
+-          let placeholder = await MainActor.run(body: {
+-            RecordingPrivacyPlaceholder.image(
+-              width: captureSize.width,
+-              height: captureSize.height,
+-              applicationName: blockedApplication.name
+-            )
+-          })
+-        else {
+-          throw ScreenRecorderError.imageConversionFailed
+-        }
+-        try appendFrame(
+-          placeholder, capturedAt: captureTime, idleSecondsAtCapture: idleSecondsAtCapture)
+-        dbg("🔒 Screenshot redacted for blocked foreground application")
+-        return .succeeded
+-      }
+-
+-      // A browser window the user asked us to hide: a private-browsing window,
+-      // or a site in a category they blocked. Same redaction card as above —
+-      // excluding just the one window from the content filter is a refinement
+-      // for later.
+-      if let blockedBrowser = await blockedBrowserWindow() {
+-        guard
+-          let placeholder = await MainActor.run(body: {
+-            RecordingPrivacyPlaceholder.image(
+-              width: captureSize.width,
+-              height: captureSize.height,
+-              applicationName: blockedBrowser.app.name,
+-              detail: blockedBrowser.reason.detail
+-            )
+-          })
+-        else {
+-          throw ScreenRecorderError.imageConversionFailed
+-        }
+-        try appendFrame(
+-          placeholder, capturedAt: captureTime, idleSecondsAtCapture: idleSecondsAtCapture)
+-        dbg("🔒 Screenshot redacted for browser window (\(blockedBrowser.reason.analyticsName))")
+-        noteBrowserRedaction(blockedBrowser.reason)
+-        return .succeeded
+-      }
+-
+-      // 1. Create content filter for the display
+-      let excludedApplications =
+-        cachedContent.map {
+-          RecordingPrivacyPreferences.blockedScreenCaptureApplications(in: $0)
+-        } ?? []
+-      let filter =
+-        excludedApplications.isEmpty
+-        ? SCContentFilter(display: display, excludingWindows: [])
+-        : SCContentFilter(
+-          display: display,
+-          excludingApplications: excludedApplications,
+-          exceptingWindows: []
+-        )
+-
+-      // 2. Configure screenshot
++      // Fresh inventory on every tick; never use cached whole-display filters.
++      let content = try await SCShareableContent.excludingDesktopWindows(
++        true, onScreenWindowsOnly: true)
++      let front = await MainActor.run { NSWorkspace.shared.frontmostApplication }
++      guard let front, front.bundleIdentifier == IsolatedPilotCapturePolicy.bundle else {
++        return .skipped
++      }
++      let windows = content.windows.filter {
++        $0.owningApplication?.bundleIdentifier == IsolatedPilotCapturePolicy.bundle
++          && $0.title == IsolatedPilotCapturePolicy.title && $0.isOnScreen
++      }
++      guard let window = windows.first,
++        IsolatedPilotCapturePolicy.permits(
++          bundleID: window.owningApplication?.bundleIdentifier,
++          windowTitle: window.title, frontmostPID: front.processIdentifier,
++          ownerPID: window.owningApplication?.processID,
++          onScreen: window.isOnScreen, matches: windows.count)
++      else { return .skipped }
++      // Desktop-independent window capture excludes other windows and notifications.
++      let filter = SCContentFilter(desktopIndependentWindow: window)
+       let config = SCStreamConfiguration()
+-
+-      config.width = captureSize.width
+-      config.height = captureSize.height
+-      config.scalesToFit = true
+-      config.showsCursor = true
+-
+-      // 3. Capture screenshot
++      config.width = max(1, Int(window.frame.width))
++      config.height = max(1, Int(window.frame.height))
++      config.showsCursor = false
++      config.capturesAudio = false
+       monitor.recordRequest(.screenshot, source: .recorderCapture)
+       let image = try await SCScreenshotManager.captureImage(
+-        contentFilter: filter,
+-        configuration: config
+-      )
+-
+-      // 4. Privacy Shield (Pro and Plus): pixelate secrets before the frame is stored anywhere.
+-      let storedImage = maskSecrets(in: image)
+-
+-      // 5. Encode into the current HEVC segment and register in the database
+-      try appendFrame(
+-        storedImage, capturedAt: captureTime, idleSecondsAtCapture: idleSecondsAtCapture)
+-      dbg("📸 Frame appended (\(image.width)x\(image.height))")
++        contentFilter: filter, configuration: config)
++      // Discard on foreground changes; do not save a frame after losing authority.
++      let stillApproved = await MainActor.run {
++        let current = NSWorkspace.shared.frontmostApplication
++        return current?.bundleIdentifier == IsolatedPilotCapturePolicy.bundle
++          && current?.processIdentifier == front.processIdentifier
++      }
++      guard stillApproved, state == .capturing,
++        ScreenRecordingPermissionNotice.isGranted else { return .skipped }
++      try appendFrame(image, capturedAt: captureTime, idleSecondsAtCapture: nil)
+       return .succeeded
+ 
+     } catch {
