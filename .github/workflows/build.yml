@@ -20,12 +20,14 @@ jobs:
           git -C upstream apply "$GITHUB_WORKSPACE/patches/dayflow-v2.9.11-failclosed.patch"
           git -C upstream apply --check "$GITHUB_WORKSPACE/patches/secondary-capture-deny.patch"
           git -C upstream apply "$GITHUB_WORKSPACE/patches/secondary-capture-deny.patch"
+          git -C upstream apply --check "$GITHUB_WORKSPACE/patches/isolated-gui-entrypoint.patch"
+          git -C upstream apply "$GITHUB_WORKSPACE/patches/isolated-gui-entrypoint.patch"
           swift patches/policy-tests.swift
       - name: Build arm64 without distribution credentials
         run: |
           set -o pipefail
           xcodebuild -version
-          xcodebuild -project upstream/Dayflow/Dayflow.xcodeproj -scheme Dayflow -configuration Release -destination 'generic/platform=macOS' -derivedDataPath "$RUNNER_TEMP/DayflowBuild" ARCHS=arm64 CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO build | tee build.log
+          xcodebuild -project upstream/Dayflow/Dayflow.xcodeproj -scheme Dayflow -configuration Release -destination 'generic/platform=macOS' -derivedDataPath "$RUNNER_TEMP/DayflowBuild" ARCHS=arm64 PRODUCT_BUNDLE_IDENTIFIER=org.example.workflow.capturepilot CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO build | tee build.log
           APP="$RUNNER_TEMP/DayflowBuild/Build/Products/Release/Dayflow.app"
           test -d "$APP"
           test -f "$APP/Contents/MacOS/Dayflow"
