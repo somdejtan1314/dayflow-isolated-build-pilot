@@ -1,0 +1,138 @@
+--- a/Dayflow/Dayflow/App/DayflowMain.swift
++++ b/Dayflow/Dayflow/App/DayflowMain.swift
+@@ -1,13 +1,91 @@
++import AppKit
++import CoreGraphics
+ import Foundation
+ 
+-/// The entry point. Dayflow's own executable doubles as the Privacy Shield helper process
+-/// (`PrivacyShieldHelper`): started with its flag, it runs the text check and never shows any UI.
++// Build-only fictional pilot. Never enter the production SwiftUI onboarding or AppDelegate.
+ @main
++@MainActor
+ enum DayflowMain {
+   static func main() {
+-    if CommandLine.arguments.contains(PrivacyShieldHelper.launchArgument) {
+-      PrivacyShieldHelper.runHelperProcess()
+-    }
+-    DayflowApp.main()
++    UserDefaults.standard.set(false, forKey: "analyticsOptIn")
++    UserDefaults.standard.set(false, forKey: "SUEnableAutomaticChecks")
++    UserDefaults.standard.set(false, forKey: "SUAutomaticallyUpdate")
++    UserDefaults.standard.set(false, forKey: "accessibilityCaptureEnabled")
++    UserDefaults.standard.set(true, forKey: "didMigrateFromSandboxDefaults")
++    UserDefaults.standard.set(true, forKey: "didMigrateFromSandbox")
++    ScreenshotConfig.interval = 5
++    let app = NSApplication.shared
++    let delegate = IsolatedPilotDelegate()
++    app.delegate = delegate
++    app.setActivationPolicy(.regular)
++    withExtendedLifetime(delegate) { app.run() }
+   }
+ }
++
++@MainActor
++final class IsolatedPilotDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
++  private var window: NSWindow!
++  private var status: NSTextField!
++  private var recorder: ScreenRecorder?
++  private var deadline: Timer?
++  private var startButton: NSButton!
++  private var stopButton: NSButton!
++
++  func applicationDidFinishLaunching(_ notification: Notification) {
++    window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 290),
++      styleMask: [.titled, .closable], backing: .buffered, defer: false)
++    window.title = "Dayflow Isolated Capture Pilot"
++    window.delegate = self
++    window.isReleasedWhenClosed = false
++    status = NSTextField(wrappingLabelWithString: "Capture OFF. Only the approved fictional window can be recorded. Audio, telemetry, updates, accessibility capture, cloud sign-in and background analysis are disabled. Capture auto-stops after 75 seconds.")
++    status.frame = NSRect(x: 25, y: 135, width: 570, height: 125)
++    status.font = .systemFont(ofSize: 17)
++    let permission = NSButton(title: "Check / request screen permission", target: self, action: #selector(checkPermission))
++    permission.frame = NSRect(x: 25, y: 86, width: 300, height: 35)
++    startButton = NSButton(title: "Start 75-second fictional pilot", target: self, action: #selector(startPilot))
++    startButton.frame = NSRect(x: 25, y: 38, width: 300, height: 36)
++    stopButton = NSButton(title: "Stop capture", target: self, action: #selector(stopPilot))
++    stopButton.frame = NSRect(x: 340, y: 38, width: 230, height: 36)
++    stopButton.isEnabled = false
++    for view in [status as NSView, permission as NSView, startButton as NSView, stopButton as NSView] {
++      window.contentView?.addSubview(view)
++    }
++    window.center()
++    window.makeKeyAndOrderFront(nil)
++    NSApp.activate(ignoringOtherApps: true)
++  }
++
++  @objc private func checkPermission() {
++    let granted = CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()
++    status.stringValue = granted ? "Screen permission available. Capture remains OFF." : "Screen permission not granted. Capture remains OFF. Reopen the pilot after enabling permission in System Settings."
++  }
++
++  @objc private func startPilot() {
++    guard CGPreflightScreenCaptureAccess() else {
++      status.stringValue = "Permission missing. No capture started."
++      return
++    }
++    guard recorder == nil else { return }
++    AppState.shared.isRecording = false
++    recorder = ScreenRecorder(autoStart: false)
++    AppState.shared.isRecording = true
++    startButton.isEnabled = false
++    stopButton.isEnabled = true
++    status.stringValue = "Pilot active for at most 75 seconds. Bring the dedicated fictional workflow window forward; every other window is denied."
++    deadline = Timer.scheduledTimer(withTimeInterval: 75, repeats: false) { [weak self] _ in
++      Task { @MainActor in self?.stopPilot() }
++    }
++  }
++
++  @objc private func stopPilot() {
++    deadline?.invalidate()
++    deadline = nil
++    AppState.shared.isRecording = false
++    recorder?.stop()
++    status.stringValue = "Capture OFF. Allow a few seconds for the isolated recording segment to finalize."
++    startButton.isEnabled = false
++    stopButton.isEnabled = false
++  }
++  func windowWillClose(_ notification: Notification) { stopPilot() }
++  func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
++}
+--- a/Dayflow/Dayflow/Core/Recording/StorageManager.swift
++++ b/Dayflow/Dayflow/Core/Recording/StorageManager.swift
+@@ -198,11 +198,10 @@
+   var backupTimer: DispatchSourceTimer?
+ 
+   init() {
+-    UserDefaultsMigrator.migrateIfNeeded()
+-    StoragePathMigrator.migrateIfNeeded()
++    // Isolated pilot: never migrate existing user data.
+ 
+     let appSupport = fileMgr.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+-    let baseDir = appSupport.appendingPathComponent("Dayflow", isDirectory: true)
++    let baseDir = appSupport.appendingPathComponent("DayflowIsolatedPilot", isDirectory: true)
+     let recordingsDir = baseDir.appendingPathComponent("recordings", isDirectory: true)
+     let backupDir = baseDir.appendingPathComponent("backups", isDirectory: true)
+ 
+@@ -255,19 +254,8 @@
+     performIntegrityCheck()
+ 
+     migrate()
+-    migrateLegacyChunkPathsIfNeeded()
+-    truncateOversizedLLMCallBodiesIfNeeded()
+-
+-    // Run initial purge, then schedule hourly
+-    purgeIfNeeded()
+-    TimelapseStorageManager.shared.purgeIfNeeded()
+-    startPurgeScheduler()
+-
+-    // Schedule WAL checkpoints every 5 minutes to prevent data loss
+-    startCheckpointScheduler()
+-
+-    // Schedule daily backups
+-    startBackupScheduler()
++    // No external service, legacy migration, purge or background backup scheduler in this pilot.
++
+   }
+ 
+   // TEMPORARY DEBUG: Timing helpers for database operations
