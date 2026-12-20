@@ -1,6 +1,6 @@
 --- a/Dayflow/Dayflow/Core/Recording/ScreenRecorder.swift
 +++ b/Dayflow/Dayflow/Core/Recording/ScreenRecorder.swift
-@@ -80,6 +80,18 @@
+@@ -80,6 +80,37 @@
    case skipped  // Not capturing, permission gone, or a frame-store error
    case missingDisplay
    case captureKitFailed(Error)
@@ -16,19 +16,67 @@
 +    return bundleID == bundle && windowTitle == title && frontmostPID == ownerPID
 +      && onScreen && matches == 1
 +  }
++}
++
++// Pilot-only counters: no app names, titles, screen pixels, error strings or external traffic.
++private final class IsolatedCaptureDiagnostics: @unchecked Sendable {
++  static let shared = IsolatedCaptureDiagnostics()
++  enum Stage: String {
++    case setupAttempt, setupReady, setupFailure, tick, inactive, permissionDenied
++    case inventoryReady, foregroundDenied, windowDenied, screenshotRequested, screenshotDelivered
++    case revalidationDenied, frameStored, storageFailure, captureFailure
++  }
++  private let lock = NSLock()
++  private var counts: [Stage: Int] = [:]
++  func hit(_ stage: Stage) {
++    lock.lock()
++    let next = (counts[stage] ?? 0) + 1
++    counts[stage] = next
++    lock.unlock()
++    NSLog("DayflowPilotDiagnostic stage=%@ count=%ld", stage.rawValue, next)
++  }
  }
  
  // MARK: - ScreenRecorder
-@@ -330,7 +342,7 @@
+@@ -271,6 +302,7 @@
+   // MARK: - Capture Setup
+ 
+   private func setupCapture() async {
++    IsolatedCaptureDiagnostics.shared.hit(.setupAttempt)
+     guard ScreenRecordingPermissionNotice.isGranted else {
+       handleMissingScreenRecordingPermission(reason: "setupCapture")
+       return
+@@ -330,7 +362,8 @@
          self.setupFailingSince = nil
          self.startCaptureTimer()
          self.transition(to: .capturing, context: "capture started")
 -        AccessibilityRecorder.shared.start()
++        IsolatedCaptureDiagnostics.shared.hit(.setupReady)
 +        // Isolated pilot: never start the global accessibility event recorder.
  
          // Take first screenshot immediately
          self.captureTick()
-@@ -572,100 +584,49 @@
+@@ -343,6 +376,7 @@
+       }
+ 
+     } catch {
++      IsolatedCaptureDiagnostics.shared.hit(.setupFailure)
+       dbg("setupCapture failed – \(error.localizedDescription)")
+ 
+       if !ScreenRecordingPermissionNotice.isGranted {
+@@ -446,6 +480,7 @@
+   /// Runs on `q`. Skips the tick while the previous capture is still waiting on
+   /// ScreenCaptureKit, so requests can't pile up when macOS is slow to answer.
+   private func captureTick() {
++    IsolatedCaptureDiagnostics.shared.hit(.tick)
+     guard !captureInFlight else {
+       dbg("capture tick skipped - previous capture still in flight")
+       return
+@@ -569,103 +604,64 @@
+ 
+   private func captureScreenshot() async -> CaptureOutcome {
+     guard state == .capturing else {
++      IsolatedCaptureDiagnostics.shared.hit(.inactive)
        dbg("captureScreenshot skipped - state: \(state.description)")
        return .skipped
      }
@@ -37,6 +85,7 @@
 -      return .missingDisplay
 -    }
      guard ScreenRecordingPermissionNotice.isGranted else {
++      IsolatedCaptureDiagnostics.shared.hit(.permissionDenied)
        handleMissingScreenRecordingPermission(reason: "captureScreenshot")
        return .skipped
      }
@@ -108,8 +157,10 @@
 +      // Fresh inventory on every tick; never use cached whole-display filters.
 +      let content = try await SCShareableContent.excludingDesktopWindows(
 +        true, onScreenWindowsOnly: true)
++      IsolatedCaptureDiagnostics.shared.hit(.inventoryReady)
 +      let front = await MainActor.run { NSWorkspace.shared.frontmostApplication }
 +      guard let front, front.bundleIdentifier == IsolatedPilotCapturePolicy.bundle else {
++        IsolatedCaptureDiagnostics.shared.hit(.foregroundDenied)
 +        return .skipped
 +      }
 +      let windows = content.windows.filter {
@@ -122,7 +173,10 @@
 +          windowTitle: window.title, frontmostPID: front.processIdentifier,
 +          ownerPID: window.owningApplication?.processID,
 +          onScreen: window.isOnScreen, matches: windows.count)
-+      else { return .skipped }
++      else {
++        IsolatedCaptureDiagnostics.shared.hit(.windowDenied)
++        return .skipped
++      }
 +      // Desktop-independent window capture excludes other windows and notifications.
 +      let filter = SCContentFilter(desktopIndependentWindow: window)
        let config = SCStreamConfiguration()
@@ -138,6 +192,7 @@
 +      config.showsCursor = false
 +      config.capturesAudio = false
        monitor.recordRequest(.screenshot, source: .recorderCapture)
++      IsolatedCaptureDiagnostics.shared.hit(.screenshotRequested)
        let image = try await SCScreenshotManager.captureImage(
 -        contentFilter: filter,
 -        configuration: config
@@ -151,6 +206,7 @@
 -        storedImage, capturedAt: captureTime, idleSecondsAtCapture: idleSecondsAtCapture)
 -      dbg("📸 Frame appended (\(image.width)x\(image.height))")
 +        contentFilter: filter, configuration: config)
++      IsolatedCaptureDiagnostics.shared.hit(.screenshotDelivered)
 +      // Discard on foreground changes; do not save a frame after losing authority.
 +      let stillApproved = await MainActor.run {
 +        let current = NSWorkspace.shared.frontmostApplication
@@ -158,8 +214,31 @@
 +          && current?.processIdentifier == front.processIdentifier
 +      }
 +      guard stillApproved, state == .capturing,
-+        ScreenRecordingPermissionNotice.isGranted else { return .skipped }
++        ScreenRecordingPermissionNotice.isGranted else {
++          IsolatedCaptureDiagnostics.shared.hit(.revalidationDenied)
++          return .skipped
++        }
 +      try appendFrame(image, capturedAt: captureTime, idleSecondsAtCapture: nil)
        return .succeeded
  
      } catch {
+@@ -678,9 +674,11 @@
+ 
+       // Frame-store and placeholder errors aren't ScreenCaptureKit's fault; don't back off.
+       if error is ScreenRecorderError {
++        IsolatedCaptureDiagnostics.shared.hit(.storageFailure)
+         return .skipped
+       }
+ 
++      IsolatedCaptureDiagnostics.shared.hit(.captureFailure)
+       monitor.recordFailure(error, source: .recorderCapture)
+       return .captureKitFailed(error)
+     }
+@@ -725,6 +723,7 @@
+     guard screenshotId != nil else {
+       throw ScreenRecorderError.imageConversionFailed
+     }
++    IsolatedCaptureDiagnostics.shared.hit(.frameStored)
+   }
+ 
+   private func scaledCaptureSize(for display: SCDisplay) -> (width: Int, height: Int) {
